@@ -11,10 +11,21 @@ use Config\Cache as CacheConfig;
 
 class LogViewerService
 {
-    private CacheInterface $cache;
+    /**
+     * Valid log levels, most severe first.
+     */
+    public const LEVELS = ['emergency', 'alert', 'critical', 'error', 'warning', 'notice', 'info', 'debug'];
 
-    public function __construct(private string $logDir)
+    private CacheInterface $cache;
+    private string $logDir;
+
+    /**
+     * @param string|null $logDir Directory holding the log files; defaults to WRITEPATH/logs/
+     */
+    public function __construct(?string $logDir = null)
     {
+        $this->logDir = $logDir ?? rtrim(WRITEPATH, '/') . '/logs/';
+
         $storePath = WRITEPATH . 'cache/log_viewer/';
         if (! is_dir($storePath)) {
             mkdir($storePath, 0755, true);
@@ -26,10 +37,17 @@ class LogViewerService
         $this->cache     = CacheFactory::getHandler($config);
     }
 
+    public function logDir(): string
+    {
+        return $this->logDir;
+    }
+
     /**
      * Returns metadata for all log files, sorted newest first.
      *
-     * @return list<array{name:string,size:string,isToday:bool}>
+     * `size` is human-readable; `bytes` and `modified` (ISO 8601) are raw values for the JSON API.
+     *
+     * @return list<array{name:string,size:string,bytes:int,modified:string,isToday:bool}>
      */
     public function listFiles(): array
     {
@@ -38,11 +56,51 @@ class LogViewerService
 
         $today = 'log-' . date('Y-m-d') . '.log';
 
-        return array_map(fn (string $path) => [
-            'name'    => basename($path),
-            'size'    => $this->formatSize((int) filesize($path)),
-            'isToday' => basename($path) === $today,
-        ], $files);
+        return array_map(function (string $path) use ($today) {
+            $bytes = (int) filesize($path);
+
+            return [
+                'name'     => basename($path),
+                'size'     => $this->formatSize($bytes),
+                'bytes'    => $bytes,
+                'modified' => date('c', (int) filemtime($path)),
+                'isToday'  => basename($path) === $today,
+            ];
+        }, $files);
+    }
+
+    /**
+     * Sanitizes the filename and returns its absolute path.
+     *
+     * @throws PageNotFoundException When the name is invalid or the file doesn't exist
+     */
+    public function resolveExistingPath(string $filename): string
+    {
+        $path = $this->logDir . $this->sanitizeFilename($filename);
+
+        if (! file_exists($path)) {
+            throw new PageNotFoundException('Log file not found.');
+        }
+
+        return $path;
+    }
+
+    /**
+     * The structured form of an entry, shared by the viewer's "copy as JSON"
+     * button (lvEntryPayload() in log_viewer.php) and the JSON API.
+     *
+     * @return array{file:string,level:string,datetime:string,message:string,context:object,stacktrace:list<string>}
+     */
+    public static function entryPayload(array $entry, string $file): array
+    {
+        return [
+            'file'       => $file,
+            'level'      => $entry['level'],
+            'datetime'   => $entry['datetime'],
+            'message'    => $entry['message'],
+            'context'    => (object) $entry['context'],
+            'stacktrace' => $entry['stacktrace'],
+        ];
     }
 
     /**
@@ -77,6 +135,44 @@ class LogViewerService
         $this->cache->save($key, ['mtime' => $mtime, 'entries' => $entries], 3_600);
 
         return $entries;
+    }
+
+    /**
+     * Loads a log file's entries newest first, counts levels over the whole
+     * (unfiltered) file, then filters and paginates.
+     *
+     * With $clampPage the page is clamped to 1..totalPages (viewer UI);
+     * without it a page past the end returns no entries (JSON API).
+     *
+     * @param list<string> $levels
+     *
+     * @return array{entries: list<array>, total: int, totalPages: int, page: int, levelCounts: array<string, int>}
+     */
+    public function query(
+        string $path,
+        array $levels,
+        string $query,
+        string $from,
+        string $to,
+        int $page,
+        int $perPage,
+        bool $clampPage = true,
+    ): array {
+        $allEntries  = array_reverse($this->getEntries($path));
+        $levelCounts = array_count_values(array_column($allEntries, 'level'));
+
+        $filtered   = $this->filterEntries($allEntries, $levels, $query, $from, $to);
+        $total      = count($filtered);
+        $totalPages = max(1, (int) ceil($total / $perPage));
+        $page       = $clampPage ? min(max(1, $page), $totalPages) : $page;
+
+        return [
+            'entries'     => array_slice($filtered, ($page - 1) * $perPage, $perPage),
+            'total'       => $total,
+            'totalPages'  => $totalPages,
+            'page'        => $page,
+            'levelCounts' => $levelCounts,
+        ];
     }
 
     /**

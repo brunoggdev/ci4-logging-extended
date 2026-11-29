@@ -1,6 +1,7 @@
 <?php
 
 use Brunoggdev\LoggingExtended\Config\LoggingExtended;
+use Brunoggdev\LoggingExtended\Services\LogViewerService;
 
 /**
  * @var list<array{name:string,size:string,isToday:bool}>                                                                            $logFiles
@@ -65,19 +66,13 @@ if (! function_exists('levelIcon')) {
 
 if (! function_exists('lvEntryPayload')) {
     /**
-     * The structured form of an entry used by the "copy as JSON" button. Kept
-     * in sync with entryPayload() in log_viewer_foot.php (live-tailed rows).
+     * The structured form of an entry used by the "copy as JSON" button.
+     * Delegates to LogViewerService::entryPayload() (shared with the JSON API).
+     * Kept in sync with entryPayload() in log_viewer_foot.php (live-tailed rows).
      */
     function lvEntryPayload(array $entry, string $file): array
     {
-        return [
-            'file'       => $file,
-            'level'      => $entry['level'],
-            'datetime'   => $entry['datetime'],
-            'message'    => $entry['message'],
-            'context'    => (object) $entry['context'],
-            'stacktrace' => $entry['stacktrace'],
-        ];
+        return LogViewerService::entryPayload($entry, $file);
     }
 }
 
@@ -121,7 +116,7 @@ if (! function_exists('lvToggleLevelUrl')) {
 
 $basePath      = trim($viewerConfig->viewer['routes']['path'], '/');
 $deeplink      = $viewerConfig->viewer['deeplink'];
-$levelOrder    = ['emergency', 'alert', 'critical', 'error', 'warning', 'notice', 'info', 'debug'];
+$levelOrder    = LogViewerService::LEVELS;
 $presentLevels = array_values(array_intersect($levelOrder, array_keys($levelCounts)));
 $allActive     = $activeLevels === [];
 $filters       = ['levels' => $activeLevels, 'q' => $searchQuery, 'from' => $timeFrom ?? '', 'to' => $timeTo ?? ''];

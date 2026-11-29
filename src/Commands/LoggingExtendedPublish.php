@@ -80,6 +80,25 @@ class LoggingExtendedPublish extends BaseCommand
 
                                     // Entries displayed per page
                                     'perPage' => 50,
+
+                                    // Read-only JSON API under {routes.path}/api/* (e.g. for AI agents).
+                                    // Independent of 'enabled' above. Off by default.
+                                    'api' => [
+                                        'enabled' => false,
+
+                                        // self::GATE_TOKEN = Bearer tokens listed in LOG_VIEWER_API_TOKENS
+                                        //   (generate with `php spark log-viewer:token <name>`)
+                                        // fn() => bool     = custom callable
+                                        'gate' => self::GATE_TOKEN,
+
+                                        // Extra CI4 filters for the API routes, e.g. ['throttle'].
+                                        // The UI routes.filters above are NOT applied to the API.
+                                        'filters' => [],
+
+                                        // Default and maximum entries per page for ?perPage=
+                                        'perPage'    => 50,
+                                        'maxPerPage' => 200,
+                                    ],
                     ];
                 }
 

@@ -7,6 +7,7 @@ namespace Brunoggdev\LoggingExtended\Tests;
 use Brunoggdev\LoggingExtended\Services\LogViewerService;
 use CodeIgniter\Exceptions\PageNotFoundException;
 use CodeIgniter\Test\CIUnitTestCase;
+use DateTimeImmutable;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
@@ -391,5 +392,83 @@ final class LogViewerServiceTest extends CIUnitTestCase
             'null byte suffix'  => ["log-2024-01-15.log\x00.php"],
             'missing extension' => ['log-2024-01-15'],
         ];
+    }
+
+    // -------------------------------------------------------------------------
+    // entryPayload() / resolveExistingPath() / listFiles()
+    // -------------------------------------------------------------------------
+
+    public function testEntryPayloadShape(): void
+    {
+        $entry = [
+            'level'      => 'error',
+            'datetime'   => '2024-01-15 10:00:00',
+            'message'    => 'Boom',
+            'context'    => ['user' => ['id' => 1]],
+            'stacktrace' => ['#0 foo'],
+            'occurrence' => 1,
+            'total'      => 1,
+        ];
+
+        $payload = LogViewerService::entryPayload($entry, 'log-2024-01-15.log');
+
+        $this->assertSame(['file', 'level', 'datetime', 'message', 'context', 'stacktrace'], array_keys($payload));
+        $this->assertSame('log-2024-01-15.log', $payload['file']);
+        $this->assertIsObject($payload['context']);
+        $this->assertSame('{}', json_encode(LogViewerService::entryPayload(['context' => []] + $entry, 'f')['context']));
+    }
+
+    public function testResolveExistingPathReturnsPathForExistingFile(): void
+    {
+        file_put_contents($this->logDir . 'log-2024-01-15.log', '');
+
+        $this->assertSame($this->logDir . 'log-2024-01-15.log', $this->service->resolveExistingPath('log-2024-01-15.log'));
+    }
+
+    public function testResolveExistingPathThrowsForMissingFile(): void
+    {
+        $this->expectException(PageNotFoundException::class);
+
+        $this->service->resolveExistingPath('log-2024-01-16.log');
+    }
+
+    public function testListFilesIncludesBytesAndModified(): void
+    {
+        file_put_contents($this->logDir . 'log-2024-01-15.log', 'abc');
+        file_put_contents($this->logDir . 'log-2024-01-16.log', 'abcdef');
+
+        $files = $this->service->listFiles();
+
+        $this->assertSame('log-2024-01-16.log', $files[0]['name']);
+        $this->assertSame(6, $files[0]['bytes']);
+        $this->assertSame('6 B', $files[0]['size']);
+        $this->assertNotFalse(DateTimeImmutable::createFromFormat(DATE_ATOM, $files[0]['modified']));
+    }
+
+    public function testQueryReturnsNewestFirstWithUnfilteredLevelCounts(): void
+    {
+        $path = $this->logDir . 'log-2024-01-15.log';
+        file_put_contents($path, "INFO - 2024-01-15 08:00:00 --> first\nERROR - 2024-01-15 09:00:00 --> second\nERROR - 2024-01-15 10:00:00 --> third\n");
+
+        $result = $this->service->query($path, ['error'], '', '', '', 1, 1);
+
+        $this->assertSame(['third'], array_column($result['entries'], 'message'));
+        $this->assertSame(2, $result['total']);
+        $this->assertSame(2, $result['totalPages']);
+        $this->assertSame(['error' => 2, 'info' => 1], $result['levelCounts']);
+    }
+
+    public function testQueryClampsPageOnlyWhenAsked(): void
+    {
+        $path = $this->logDir . 'log-2024-01-15.log';
+        file_put_contents($path, "INFO - 2024-01-15 08:00:00 --> only\n");
+
+        $clamped = $this->service->query($path, [], '', '', '', 9, 10);
+        $this->assertSame(1, $clamped['page']);
+        $this->assertSame(['only'], array_column($clamped['entries'], 'message'));
+
+        $unclamped = $this->service->query($path, [], '', '', '', 9, 10, clampPage: false);
+        $this->assertSame(9, $unclamped['page']);
+        $this->assertSame([], $unclamped['entries']);
     }
 }

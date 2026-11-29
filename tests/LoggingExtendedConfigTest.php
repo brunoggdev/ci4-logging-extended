@@ -241,4 +241,50 @@ final class LoggingExtendedConfigTest extends CIUnitTestCase
 
         $config->validateException();
     }
+
+    // -------------------------------------------------------------------------
+    // api key (added in 1.6, optional for older published configs)
+    // -------------------------------------------------------------------------
+
+    public function testDefaultApiIsDisabledWithTokenGate(): void
+    {
+        $api = (new LoggingExtended())->apiConfig();
+
+        $this->assertFalse($api['enabled']);
+        $this->assertSame(LoggingExtended::GATE_TOKEN, $api['gate']);
+        $this->assertSame([], $api['filters']);
+        $this->assertSame(50, $api['perPage']);
+        $this->assertSame(200, $api['maxPerPage']);
+    }
+
+    public function testConfigWithoutApiKeyDefaultsToDisabledAndValidates(): void
+    {
+        // Simulates a config published before 1.6 (no 'api' key)
+        $config = new class () extends LoggingExtended {
+            protected function viewer(): array
+            {
+                $viewer = parent::viewer();
+                unset($viewer['api']);
+
+                return $viewer;
+            }
+        };
+
+        $config->validateViewer();
+
+        $this->assertArrayNotHasKey('api', $config->viewer);
+        $this->assertSame(LoggingExtended::API_DEFAULTS, $config->apiConfig());
+    }
+
+    public function testPartialApiConfigIsMergedWithDefaults(): void
+    {
+        $config                = new LoggingExtended();
+        $config->viewer['api'] = ['enabled' => true];
+
+        $api = $config->apiConfig();
+
+        $this->assertTrue($api['enabled']);
+        $this->assertSame(LoggingExtended::GATE_TOKEN, $api['gate']);
+        $this->assertSame(200, $api['maxPerPage']);
+    }
 }

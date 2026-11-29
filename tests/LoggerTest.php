@@ -346,6 +346,23 @@ final class LoggerTest extends CIUnitTestCase
         $this->assertSame('[REDACTED]', $redacted['Api_Key']);
     }
 
+    public function testRedactParamsAlwaysRedactsAuthorizationEvenWhenNotConfigured(): void
+    {
+        $redact = Closure::bind(
+            fn (array $params, array $keys) => $this->redactParams($params, $keys),
+            $this->logger,
+            Logger::class,
+        );
+
+        $redacted = $redact(
+            ['Authorization' => 'Bearer abc123', 'Accept' => 'application/json'],
+            [], // custom redact config without 'authorization'
+        );
+
+        $this->assertSame('[REDACTED]', $redacted['Authorization']);
+        $this->assertSame('application/json', $redacted['Accept']);
+    }
+
     // -------------------------------------------------------------------------
     // Alert handlers
     // -------------------------------------------------------------------------

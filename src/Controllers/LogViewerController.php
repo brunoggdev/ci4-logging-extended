@@ -13,14 +13,12 @@ use Throwable;
 class LogViewerController extends Controller
 {
     private LoggingExtended $config;
-    private string $logDir;
     private LogViewerService $service;
 
     public function __construct()
     {
         $this->config  = config('LoggingExtended');
-        $this->logDir  = rtrim(WRITEPATH, '/') . '/logs/';
-        $this->service = new LogViewerService($this->logDir);
+        $this->service = new LogViewerService();
 
         $gate        = $this->config->viewer['gate'];
         $isLoginPage = service('router')->methodName() === 'login';
@@ -58,10 +56,7 @@ class LogViewerController extends Controller
     public function show(string $filename)
     {
         $filename = $this->service->sanitizeFilename($filename);
-        $path     = $this->resolveExistingPath($filename);
-
-        $allEntries     = array_reverse($this->service->getEntries($path));
-        $allLevelCounts = array_count_values(array_column($allEntries, 'level'));
+        $path     = $this->service->resolveExistingPath($filename);
 
         $activeLevels = array_values(array_filter(
             explode(',', $this->request->getGet('levels') ?? ''),
@@ -72,25 +67,22 @@ class LogViewerController extends Controller
         $to      = $this->service->normalizeTime($this->request->getGet('to') ?? '') ?? '';
         $perPage = $this->config->viewer['perPage'];
 
-        $filtered   = $this->service->filterEntries($allEntries, $activeLevels, $query, $from, $to);
-        $total      = count($filtered);
-        $totalPages = max(1, (int) ceil($total / $perPage));
-        $page       = min(max(1, (int) ($this->request->getGet('page') ?? 1)), $totalPages);
-        $entries    = array_slice($filtered, ($page - 1) * $perPage, $perPage);
+        $page   = (int) ($this->request->getGet('page') ?? 1);
+        $result = $this->service->query($path, $activeLevels, $query, $from, $to, $page, $perPage);
 
         return view('\Brunoggdev\LoggingExtended\Views\log_viewer', [
             'logFiles'     => $this->service->listFiles(),
             'viewerConfig' => $this->config,
             'filename'     => $filename,
-            'entries'      => $entries,
-            'levelCounts'  => $allLevelCounts,
+            'entries'      => $result['entries'],
+            'levelCounts'  => $result['levelCounts'],
             'activeLevels' => $activeLevels,
             'searchQuery'  => $query,
             'timeFrom'     => $from,
             'timeTo'       => $to,
-            'page'         => $page,
-            'totalPages'   => $totalPages,
-            'total'        => $total,
+            'page'         => $result['page'],
+            'totalPages'   => $result['totalPages'],
+            'total'        => $result['total'],
             'perPage'      => $perPage,
             'isToday'      => $filename === 'log-' . date('Y-m-d') . '.log',
         ]);
@@ -98,7 +90,7 @@ class LogViewerController extends Controller
 
     public function download(string $filename)
     {
-        return $this->response->download($this->resolveExistingPath($filename), null);
+        return $this->response->download($this->service->resolveExistingPath($filename), null);
     }
 
     public function login()
@@ -210,25 +202,9 @@ class LogViewerController extends Controller
         return trim($this->config->viewer['routes']['path'], '/');
     }
 
-    /**
-     * Sanitizes the filename and returns its absolute path.
-     *
-     * @throws PageNotFoundException When the name is invalid or the file doesn't exist
-     */
-    private function resolveExistingPath(string $filename): string
-    {
-        $path = $this->logDir . $this->service->sanitizeFilename($filename);
-
-        if (! file_exists($path)) {
-            throw new PageNotFoundException('Log file not found.');
-        }
-
-        return $path;
-    }
-
     private function deleteFile(string $filename): void
     {
-        $path = $this->logDir . $this->service->sanitizeFilename($filename);
+        $path = $this->service->logDir() . $this->service->sanitizeFilename($filename);
 
         if (file_exists($path)) {
             unlink($path);
@@ -265,7 +241,7 @@ class LogViewerController extends Controller
         set_time_limit(0);
         ignore_user_abort(true);
 
-        $logFile = $this->logDir . 'log-' . date('Y-m-d') . '.log';
+        $logFile = $this->service->logDir() . 'log-' . date('Y-m-d') . '.log';
         $pos     = file_exists($logFile) ? (int) filesize($logFile) : 0;
 
         while (true) {

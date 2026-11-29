@@ -10,7 +10,7 @@ Three things in one package:
 
 1. **Context serialization** — CI4's native logger silently discards context keys that have no matching `{placeholder}`. The extended logger appends them automatically as structured `key=value` pairs.
 2. **`exception()` method** — Log a `Throwable` with rich, structured context: location, request, user identity, session, stack trace — all configurable and extensible.
-3. **Log Viewer** — A clean web UI for browsing, filtering, and searching your daily log files, with deep links straight to your IDE.
+3. **Log Viewer** — A clean web UI for browsing, filtering, and searching your daily log files, with deep links straight to your IDE. Plus an optional read-only JSON API with named Bearer tokens, so AI agents and scripts can query production logs.
 
 ---
 
@@ -133,6 +133,8 @@ protected function exception(): array
 }
 ```
 
+> `authorization` is always redacted from request params and headers, even if you remove it from `redact` — it carries Bearer tokens (including the Log Viewer API tokens).
+
 #### Rich exception context example
 
 With `user`, `request`, `captures`, and `trace` enabled, a single `exception()` call produces:
@@ -241,6 +243,13 @@ protected function viewer(): array
 
 Using `self::GATE_LOGIN` activates the built-in login page — run `php spark log-viewer:set-password` to set the password (stored as a bcrypt hash in `.env`).
 
+If your `.env` doesn't persist across deploys, use `--print` and set the variable in your environment instead. When the command detects it's running in a container (`/.dockerenv`) and you didn't pass `--print`, it warns you:
+
+```bash
+php spark log-viewer:set-password --print
+# LOG_VIEWER_PASSWORD_HASH="$2y$10$..."
+```
+
 By default (before publishing) the gate allows access only in the `development` environment and denies with 404 everywhere else.
 
 You can also require existing CI4 filters before the gate fires — useful if you have an existing auth filter:
@@ -323,8 +332,146 @@ protected function viewer(): array
             'serverPath' => null,       // null = auto-detect (ROOTPATH); set for symlink/container deploys
         ],
         'perPage'  => 50,           // entries per page
+        'api'      => [             // optional; missing = disabled (see "Log Viewer JSON API")
+            'enabled'    => false,
+            'gate'       => self::GATE_TOKEN,
+            'filters'    => [],
+            'perPage'    => 50,
+            'maxPerPage' => 200,
+        ],
     ];
 }
+```
+
+## Log Viewer JSON API
+
+A read-only JSON API over the same log files, so scripts and AI agents can query production logs with filters. It is **disabled by default** and independent of the HTML viewer (it works even with `viewer.enabled = false`).
+
+### Enabling
+
+Add an `api` block to your `viewer()` method (configs published before 1.6 have no `api` key — that simply means disabled):
+
+```php
+protected function viewer(): array
+{
+    return [
+        // ...
+        'api' => [
+            'enabled'    => true,
+            'gate'       => self::GATE_TOKEN,   // Bearer tokens from LOG_VIEWER_API_TOKENS; or fn () => bool
+            'filters'    => [],                 // extra CI4 filters for the API routes (see below)
+            'perPage'    => 50,                 // default ?perPage=
+            'maxPerPage' => 200,                // upper bound for ?perPage=
+        ],
+    ];
+}
+```
+
+The routes mount at `/{routes.path}/api/*` (e.g. `/logs/api/files`). The viewer's `routes.filters` are **not** applied to the API (they usually redirect to a session login); use `api.filters` instead.
+
+### Tokens
+
+Tokens are named, one per developer or agent. Generate one locally:
+
+```bash
+php spark log-viewer:token alice
+```
+
+It prints the token **once** (store it now — it can't be recovered) plus the `name:sha256` entry for the server. Only the SHA-256 hash goes to the server:
+
+```dotenv
+LOG_VIEWER_API_TOKENS="alice:9f86d08...,ci-agent:2c26b46..."
+```
+
+Set the entry in your environment (join several with commas). With a persistent `.env`, `php spark log-viewer:token alice --write` adds or replaces `alice`'s entry for you, keeping the others.
+
+To **revoke** a token, remove its entry from `LOG_VIEWER_API_TOKENS` and redeploy. With the API enabled but no `LOG_VIEWER_API_TOKENS` set, every request gets 401.
+
+Every authenticated request writes an `info` audit line with the token name, path and query params (never the token):
+
+```
+INFO - 2026-01-15 10:12:03 --> Log viewer API request: token=alice path=/logs/api/files/log-2026-01-15.log query={"levels":"error"}
+```
+
+### Endpoints
+
+All responses are JSON. Send the token as `Authorization: Bearer <token>`.
+
+**`GET /logs/api/files`** — log files, newest first.
+
+```json
+{
+  "data": [
+    {"name": "log-2026-01-15.log", "size": "12.4 KB", "bytes": 12698, "modified": "2026-01-15T10:12:03+00:00", "isToday": true}
+  ],
+  "meta": {"total": 1}
+}
+```
+
+**`GET /logs/api/files/{file}`** — entries of one file, newest first, filtered and paginated.
+
+| Param | Description |
+|---|---|
+| `levels` | Comma-separated: `emergency,alert,critical,error,warning,notice,info,debug` |
+| `q` | Same search syntax as the viewer (terms AND-ed, `user.email=...` dot-notation, regex) |
+| `from`, `to` | Time-of-day window, `HH:MM` (inclusive) |
+| `page` | Page number, ≥ 1 (default 1). A page past the end returns `data: []` |
+| `perPage` | 1..`maxPerPage` (default `api.perPage`) |
+
+```json
+{
+  "data": [
+    {
+      "file": "log-2026-01-15.log",
+      "level": "error",
+      "datetime": "2026-01-15 10:12:03",
+      "message": "[RuntimeException] Payment failed",
+      "context": {"user": {"id": 42}, "location": "app/Services/Payment.php:88"},
+      "stacktrace": ["#0 /var/www/app/Controllers/Checkout.php(42): ..."]
+    }
+  ],
+  "meta": {
+    "file": "log-2026-01-15.log",
+    "page": 1,
+    "perPage": 50,
+    "total": 1,
+    "totalPages": 1,
+    "levelCounts": {"error": 3, "info": 120}
+  }
+}
+```
+
+`levelCounts` covers the whole file (unfiltered), like the viewer's level badges. There is no cross-file search; query one file at a time.
+
+### Errors
+
+Errors use `{"error": {"code": ..., "message": ...}}`:
+
+| Status | Code | When |
+|---|---|---|
+| 401 | `unauthorized` | Missing/invalid token (also sends `WWW-Authenticate: Bearer`) |
+| 404 | `not_found` | Unknown or invalid file name |
+| 422 | `invalid_parameter` | Unknown level, bad `from`/`to`, `page` < 1, `perPage` out of range |
+
+### Rate limiting and IP allowlists
+
+The library doesn't rate-limit. Add CI4 filters through `api.filters` — they run after the token check. For example, with CI4's [throttler](https://codeigniter.com/user_guide/libraries/throttler.html) wrapped in a `throttle` filter alias:
+
+```php
+'api' => [
+    'enabled' => true,
+    'gate'    => self::GATE_TOKEN,
+    'filters' => ['throttle'],   // or an IP allowlist filter
+],
+```
+
+> On CodeIgniter < 4.5, using more than one filter on a route requires `Config\Feature::$multipleFilters = true`.
+
+### Example for agents
+
+```bash
+curl -s -H "Authorization: Bearer $LOG_VIEWER_TOKEN" \
+  "https://example.com/logs/api/files/log-2026-01-15.log?levels=error,critical&q=user.id=42&from=09:00&perPage=20"
 ```
 
 ---

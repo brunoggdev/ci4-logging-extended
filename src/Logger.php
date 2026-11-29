@@ -34,6 +34,12 @@ class Logger extends CI4Logger
     private const ALERT_STRIP_KEYS = ['class', 'message', 'location', 'trace'];
 
     /**
+     * Keys always redacted from request params/headers, whatever the `redact` config says.
+     * `authorization` carries Log Viewer API Bearer tokens (and most other API credentials).
+     */
+    public const ALWAYS_REDACT = ['authorization'];
+
+    /**
      * Isolated file cache for alert throttling — shared across all Logger instances.
      */
     private static ?CacheInterface $alertCache = null;
@@ -210,11 +216,14 @@ class Logger extends CI4Logger
      * Recursively redacts sensitive keys from a params array.
      * Matching is case-insensitive and applies to nested arrays (e.g. JSON bodies).
      *
+     * Keys in self::ALWAYS_REDACT are redacted regardless of $redactedKeys, so a
+     * custom `redact` config can never leak e.g. a Bearer token from the headers.
+     *
      * Protected so subclasses that override buildExceptionContext() can reuse this.
      */
     protected function redactParams(array $params, array $redactedKeys): array
     {
-        $lower = array_map('strtolower', $redactedKeys);
+        $lower = array_unique([...array_map('strtolower', $redactedKeys), ...self::ALWAYS_REDACT]);
 
         array_walk_recursive($params, static function (mixed &$val, int|string $key) use ($lower): void {
             if (in_array(strtolower((string) $key), $lower, true)) {

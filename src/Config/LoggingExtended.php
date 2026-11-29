@@ -17,6 +17,26 @@ class LoggingExtended extends BaseConfig
      */
     public const GATE_LOGIN = '__lv_login__';
 
+    /**
+     * Sentinel value for `viewer()['api']['gate']` that activates the built-in
+     * Bearer token check against LOG_VIEWER_API_TOKENS in the environment.
+     *
+     * Generate tokens with `php spark log-viewer:token <name>`.
+     */
+    public const GATE_TOKEN = '__lv_token__';
+
+    /**
+     * Defaults for `viewer()['api']`. Configs published before 1.6 have no
+     * `api` key at all and resolve to these values (API disabled).
+     */
+    public const API_DEFAULTS = [
+        'enabled'    => false,
+        'gate'       => self::GATE_TOKEN,
+        'filters'    => [],
+        'perPage'    => 50,
+        'maxPerPage' => 200,
+    ];
+
     public array $viewer    = [];
     public array $exception = [];
 
@@ -63,8 +83,17 @@ class LoggingExtended extends BaseConfig
      *                   it only for symlinked releases / containers where ROOTPATH
      *                   does not match the paths recorded in the logs)
      * - **perPage**:  Entries per page.
+     * - **api**:      Read-only JSON API under `{routes.path}/api/*` (optional key;
+     *                 missing = disabled). Independent of `enabled` above.
+     *                 - `enabled`: registers the API routes (default false)
+     *                 - `gate`: `LoggingExtended::GATE_TOKEN` (Bearer tokens from
+     *                   LOG_VIEWER_API_TOKENS) or a callable returning bool
+     *                 - `filters`: extra CI4 filters for the API group, e.g. ['throttle'].
+     *                   The UI `routes.filters` are NOT applied to the API.
+     *                 - `perPage`: default entries per page
+     *                 - `maxPerPage`: upper bound for the `perPage` query param
      *
-     * @return array{enabled: bool, gate: callable|string|null, routes: array{path: string, filters: list<string>}, deeplink: array{ide: string|null, wslDistro: string|null, serverPath: string|null, localPath: string|null}, perPage: int}
+     * @return array{enabled: bool, gate: callable|string|null, routes: array{path: string, filters: list<string>}, deeplink: array{ide: string|null, wslDistro: string|null, serverPath: string|null, localPath: string|null}, perPage: int, api?: array{enabled?: bool, gate?: callable|string, filters?: list<string>, perPage?: int, maxPerPage?: int}}
      */
     protected function viewer(): array
     {
@@ -82,7 +111,21 @@ class LoggingExtended extends BaseConfig
                 'localPath'  => null,
             ],
             'perPage' => 50,
+            'api'     => self::API_DEFAULTS,
         ];
+    }
+
+    /**
+     * Returns the API config with defaults filled in for any missing key, so
+     * callers never index a missing key (configs published before 1.6).
+     *
+     * @return array{enabled: bool, gate: callable|string, filters: list<string>, perPage: int, maxPerPage: int}
+     */
+    public function apiConfig(): array
+    {
+        $api = $this->viewer['api'] ?? [];
+
+        return array_replace(self::API_DEFAULTS, is_array($api) ? $api : []);
     }
 
     /**

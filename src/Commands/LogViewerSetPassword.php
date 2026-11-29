@@ -11,8 +11,11 @@ class LogViewerSetPassword extends BaseCommand
 {
     protected $group       = 'LoggingExtended';
     protected $name        = 'log-viewer:set-password';
-    protected $description = 'Set or update the Log Viewer login password (writes hash to .env).';
-    protected $usage       = 'log-viewer:set-password';
+    protected $description = 'Set or update the Log Viewer login password (writes hash to .env, or prints the env line with --print).';
+    protected $usage       = 'log-viewer:set-password [--print]';
+    protected $options     = [
+        '--print' => 'Print the LOG_VIEWER_PASSWORD_HASH env line instead of writing it to .env.',
+    ];
 
     public function run(array $params): void
     {
@@ -25,7 +28,25 @@ class LogViewerSetPassword extends BaseCommand
             return;
         }
 
-        $hash    = password_hash($password, PASSWORD_BCRYPT);
+        $hash = password_hash($password, PASSWORD_BCRYPT);
+        // Wrap in double quotes — bcrypt hashes contain $ which DotEnv would misinterpret unquoted
+        $line = 'LOG_VIEWER_PASSWORD_HASH="' . $hash . '"';
+
+        if (array_key_exists('print', $params) || CLI::getOption('print') !== null) {
+            CLI::write('Add this line to your environment:');
+            CLI::write($line, 'green');
+
+            return;
+        }
+
+        if (is_file('/.dockerenv')) {
+            CLI::write(
+                'Warning: running inside a container — .env changes may not persist across deploys. '
+                . 'Use --print and set the variable in your environment instead.',
+                'yellow',
+            );
+        }
+
         $envPath = ROOTPATH . '.env';
 
         if (! file_exists($envPath)) {
@@ -35,8 +56,6 @@ class LogViewerSetPassword extends BaseCommand
         }
 
         $contents = file_get_contents($envPath);
-        // Wrap in double quotes — bcrypt hashes contain $ which DotEnv would misinterpret unquoted
-        $line = 'LOG_VIEWER_PASSWORD_HASH="' . $hash . '"';
 
         if (str_contains($contents, 'LOG_VIEWER_PASSWORD_HASH=')) {
             // Use a callback so $line is never interpreted as a preg replacement string —
